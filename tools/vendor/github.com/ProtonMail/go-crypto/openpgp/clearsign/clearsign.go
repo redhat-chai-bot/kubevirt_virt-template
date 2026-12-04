@@ -17,6 +17,7 @@ import (
 	"hash"
 	"io"
 	"net/textproto"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -48,6 +49,8 @@ var endText = []byte("-----BEGIN PGP SIGNATURE-----")
 
 // end is a marker which denotes the end of the armored signature.
 var end = []byte("\n-----END PGP SIGNATURE-----")
+
+var allowedHashHeaderValues = []string{"MD5", "SHA1", "RIPEMD160", "SHA224", "SHA256", "SHA384", "SHA512", "SHA3-256", "SHA3-512"}
 
 var crlf = []byte("\r\n")
 var lf = byte('\n')
@@ -131,7 +134,10 @@ func Decode(data []byte) (b *Block, rest []byte) {
 		key = strings.TrimSpace(key)
 		if key == hashHeader {
 			for _, val := range strings.Split(val, ",") {
-				val = strings.TrimSpace(val)
+				val = strings.ToUpper(strings.TrimSpace(val))
+				if !slices.Contains(allowedHashHeaderValues, val) {
+					return nil, data
+				}
 				b.Headers.Add(key, val)
 			}
 		} else {
@@ -173,7 +179,9 @@ func Decode(data []byte) (b *Block, rest []byte) {
 		b.Plaintext = append(b.Plaintext, line...)
 		b.Plaintext = append(b.Plaintext, lf)
 	}
-	b.Plaintext = b.Plaintext[:len(b.Plaintext)-1]
+	if len(b.Plaintext) > 0 {
+		b.Plaintext = b.Plaintext[:len(b.Plaintext)-1]
+	}
 
 	// We want to find the extent of the armored data (including any newlines at
 	// the end).
@@ -331,6 +339,7 @@ func (d *dashEscaper) Close() (err error) {
 		sig.Hash = d.hashTypes[i]
 		sig.CreationTime = t
 		sig.IssuerKeyId = &k.KeyId
+		sig.IssuerKeyVersion = uint8(k.Version)
 		sig.IssuerFingerprint = k.Fingerprint
 		sig.Notations = d.config.Notations()
 		sigLifetimeSecs := d.config.SigLifetime()
@@ -409,7 +418,7 @@ func EncodeMultiWithHeader(w io.Writer, privateKeys []*packet.PrivateKey, config
 		if sk.Version == 6 {
 			// generate salt
 			var salt []byte
-			salt, err = packet.SignatureSaltForHash(hashType, config.Random())
+			salt, err = packet.SignatureSaltForHash(selectedHashType, config.Random())
 			if err != nil {
 				return
 			}
@@ -527,7 +536,7 @@ func nameOfHash(h crypto.Hash) string {
 
 func acceptableHashesToWrite(singingKey *packet.PublicKey) []crypto.Hash {
 	switch singingKey.PubKeyAlgo {
-	case packet.PubKeyAlgoEd448:
+	case packet.PubKeyAlgoEd448, packet.PubKeyAlgoMldsa87Ed448:
 		return []crypto.Hash{
 			crypto.SHA512,
 			crypto.SHA3_512,
